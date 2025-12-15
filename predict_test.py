@@ -13,7 +13,7 @@ import torch.nn as nn
 readable_time = time.strftime("%Y%m%d_%H%M%S", time.localtime())
 
 # =========================
-# ✅ 你在这里改参数即可
+# 统一管理参数
 # =========================
 CKPT_PATH = r"data\outputs_lstm_point\best_model.pt"
 TEST_CSV_PATH = r"data\point_timeseries_25Feb.csv"
@@ -22,8 +22,10 @@ BATCH_SIZE = 512
 DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
 # =========================
 
+# 请设计一个统一的参数控制方式，使得核心功能可被暴露为一个函数以便外部脚本进行批处理调用，且原变量控制参数的位置不变
 
-# -------- Model definition (must match training) --------
+
+# -------- 模型定义（与训练代码相同） --------
 class LSTMRegressor(nn.Module):
     def __init__(self, input_size: int, hidden_size: int = 64, num_layers: int = 2, dropout: float = 0.1):
         super().__init__()

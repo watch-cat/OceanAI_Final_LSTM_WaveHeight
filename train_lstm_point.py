@@ -15,7 +15,7 @@ from torch.utils.data import Dataset, DataLoader
 # -----------------------------
 # 0) Reproducibility
 # -----------------------------
-def set_seed(seed: int = 42):
+def set_seed(seed: int = 77):
     np.random.seed(seed)
     torch.manual_seed(seed)
     torch.cuda.manual_seed_all(seed)
@@ -294,7 +294,7 @@ def train_and_log(
     # ---- 生成时间字符串 ----
     readable_time = time.strftime("%Y%m%d_%H%M%S", time.localtime())
 
-    # ---- Save metrics json ----
+    # ---- 存储评估值至json ----
     metrics_path = os.path.join(out_dir, f"metrics_{readable_time}.json")
     with open(metrics_path, "w", encoding="utf-8") as f:
         json.dump(history, f, ensure_ascii=False, indent=2)
@@ -315,7 +315,7 @@ def train_and_log(
         "x_std": x_scaler.std_,
         "y_mean": y_scaler.mean_,
         "y_std": y_scaler.std_,
-        "columns": ["u10", "v10"],  # wind_speed currently disabled
+        "columns": ["u10", "v10"],
     }
     ckpt_path = os.path.join(out_dir, f"best_model_{readable_time}.pt")
     torch.save(ckpt, ckpt_path)
