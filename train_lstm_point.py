@@ -24,9 +24,9 @@ RUN_MODE = "single"
 
 SEQ_LEN    = 24
 BATCH_SIZE = 64
-EPOCHS     = 200
-LR         = 1e-3
-# LR         = 5e-4
+EPOCHS     = 70
+# LR         = 1e-3
+LR         = 5e-4
 
 HIDDEN_SIZE = 64
 NUM_LAYERS  = 2
@@ -341,7 +341,7 @@ def train_and_log(
     X_train_raw = df_train[["u10", "v10"]].to_numpy(dtype=np.float32)
     X_test_raw  = df_test[["u10", "v10"]].to_numpy(dtype=np.float32)
 
-    # Future option: add wind speed
+    # Future option: add wind speed (Just delete the comments)
     # ws_train = np.sqrt(X_train_raw[:, 0]**2 + X_train_raw[:, 1]**2).astype(np.float32)
     # ws_test  = np.sqrt(X_test_raw[:, 0]**2 + X_test_raw[:, 1]**2).astype(np.float32)
     # X_train_raw = np.column_stack([X_train_raw, ws_train]).astype(np.float32)
