@@ -1,8 +1,10 @@
+from __future__ import annotations
+
 import os
 import json
 import argparse
 from dataclasses import dataclass
-from typing import Tuple, Dict, List
+from typing import Tuple, Dict, List, Optional
 import time
 
 import numpy as np
@@ -10,6 +12,28 @@ import pandas as pd
 import torch
 import torch.nn as nn
 from torch.utils.data import Dataset, DataLoader
+
+# =========================
+# 参数统一管理
+# =========================
+TRAIN_CSV_PATH = r"data/point_timeseries_24All.csv"
+TEST_CSV_PATH  = r"data/point_timeseries_25Feb.csv"
+OUT_DIR        = r"data/outputs_lstm_point"
+RUN_MODE = "single"
+
+
+SEQ_LEN    = 24
+BATCH_SIZE = 64
+EPOCHS     = 10
+LR         = 1e-3
+
+HIDDEN_SIZE = 64
+NUM_LAYERS  = 2
+DROPOUT     = 0.1
+GRAD_CLIP   = 1.0
+# GRAD_CLIP   = 0
+SEED        = 42
+# =========================
 
 
 # -----------------------------
@@ -77,6 +101,43 @@ class PointSeqDataset(Dataset):
 
     def __getitem__(self, idx):
         return self.X[idx], self.y[idx]
+
+
+def crop_train_df_by_time(
+    df: pd.DataFrame,
+    months: Optional[int],
+    anchor: str = "end",
+    time_min: Optional[str] = None,
+    time_max: Optional[str] = None,
+) -> pd.DataFrame:
+    """
+    裁剪训练集时间范围：
+    - 若 time_min/time_max 给定：按明确起止裁剪（便于你未来扩展到“裁剪具体月份段”）
+    - 否则若 months 给定：取“锚点(anchor)附近的最近 months 个月”
+      - anchor="end"：取最后 months 个月（推荐）
+    """
+    if "time" not in df.columns:
+        raise ValueError("DataFrame must contain 'time' column.")
+    df = df.sort_values("time").reset_index(drop=True)
+
+    # 1) 明确起止优先
+    if time_min is not None or time_max is not None:
+        tmin = pd.to_datetime(time_min) if time_min is not None else df["time"].min()
+        tmax = pd.to_datetime(time_max) if time_max is not None else df["time"].max()
+        out = df[(df["time"] >= tmin) & (df["time"] <= tmax)].copy().reset_index(drop=True)
+        return out
+
+    # 2) 按 months 裁剪
+    if months is None:
+        return df
+
+    if anchor != "end":
+        raise ValueError("Currently only anchor='end' is implemented. (easy to extend)")
+
+    end_time = df["time"].max()
+    start_time = end_time - pd.DateOffset(months=months)
+    out = df[(df["time"] > start_time) & (df["time"] <= end_time)].copy().reset_index(drop=True)
+    return out
 
 
 # -----------------------------
@@ -175,19 +236,105 @@ class TrainConfig:
     grad_clip: float = 1.0
     seed: int = 42
 
+    @staticmethod
+    def from_globals(g: dict) -> "TrainConfig":
+        """从脚本顶部变量区读取默认训练配置"""
+        return TrainConfig(
+            seq_len=g.get("SEQ_LEN", 24),
+            batch_size=g.get("BATCH_SIZE", 64),
+            epochs=g.get("EPOCHS", 50),
+            lr=g.get("LR", 1e-3),
+            hidden_size=g.get("HIDDEN_SIZE", 64),
+            num_layers=g.get("NUM_LAYERS", 2),
+            dropout=g.get("DROPOUT", 0.1),
+            grad_clip=g.get("GRAD_CLIP", 1.0),
+            seed=g.get("SEED", 42),
+        )
+
+
+@dataclass(frozen=True)
+class TrainPaths:
+    train_csv: str
+    test_csv: str
+    out_dir: str
+    run_mode: str = "single"
+    tag: str = ""
+
+    # ===== 增量字段：用于批处理与裁剪 =====
+    tag: str = ""  # 输出文件名后缀，如 "_m12"
+    train_months: Optional[int] = None  # 训练集取“最后N个月”
+    crop_anchor: str = "end"  # "end"（推荐）或未来可扩展 "start"
+    train_time_min: Optional[str] = None  # 可选：明确起始时间（ISO字符串）
+    train_time_max: Optional[str] = None  # 可选：明确结束时间（ISO字符串）
+    # ====================================
+
+    @staticmethod
+    def from_globals(g: dict) -> "TrainPaths":
+        return TrainPaths(
+            train_csv=g["TRAIN_CSV_PATH"],
+            test_csv=g["TEST_CSV_PATH"],
+            out_dir=g["OUT_DIR"],
+            run_mode=g.get("RUN_MODE", "single"),
+            tag=g.get("TAG", ""),
+        )
+
 
 def train_and_log(
     train_csv: str,
     test_csv: str,
     out_dir: str,
     cfg: TrainConfig,
+    paths: TrainPaths,
+    # train_months: int | None = None,     # 改为直接读取paths
+    crop_anchor: str = "end",
+    train_time_min: str | None = None,
+    train_time_max: str | None = None,
 ):
     os.makedirs(out_dir, exist_ok=True)
     set_seed(cfg.seed)
 
-    # ---- 读取CSV ----
+    meta = {
+        # ---- 实验标识 / 裁剪信息 ----
+        "tag": paths.tag,
+        "train_months": paths.train_months,
+        "crop_anchor": crop_anchor,
+        "train_time_min": train_time_min,
+        "train_time_max": train_time_max,
+
+        # ---- 训练超参数（一次性写入）----
+        "seq_len": cfg.seq_len,
+        "batch_size": cfg.batch_size,
+        "epochs": cfg.epochs,
+        "lr": cfg.lr,
+        "hidden_size": cfg.hidden_size,
+        "num_layers": cfg.num_layers,
+        "dropout": cfg.dropout,
+        "grad_clip": cfg.grad_clip,
+        "seed": cfg.seed,
+    }
+
+    # ---- Read CSV ----
     df_train = read_point_csv(train_csv)
     df_test = read_point_csv(test_csv)
+
+    # ===== 增量：按月裁剪训练集 =====
+    # 需要你把 train_and_log 的签名加上这些参数（见下方）
+    df_train = crop_train_df_by_time(
+        df_train,
+        months=paths.train_months,
+        anchor=crop_anchor,
+        time_min=train_time_min,
+        time_max=train_time_max,
+    )
+
+    print(df_train.values)
+
+    if len(df_train) < cfg.seq_len:
+        raise ValueError(
+            f"After cropping, train length={len(df_train)} < seq_len={cfg.seq_len}. "
+            f"Increase months or reduce seq_len."
+        )
+    # ================================
 
     # ---- Build features ----
     # Only u10,v10
@@ -295,9 +442,20 @@ def train_and_log(
     readable_time = time.strftime("%Y%m%d_%H%M%S", time.localtime())
 
     # ---- 存储评估值至json ----
-    metrics_path = os.path.join(out_dir, f"metrics_{readable_time}.json")
+    if paths.run_mode == "crop_batch":
+        metrics_path = os.path.join(out_dir, f"metrics{paths.tag}.json")
+    else:
+        metrics_path = os.path.join(out_dir, f"metrics_{readable_time}.json")
+    # with open(metrics_path, "w", encoding="utf-8") as f:
+    #     json.dump(history, f, ensure_ascii=False, indent=2)
+    metrics_obj = {
+        "meta": meta,
+        "history": history,
+    }
+
     with open(metrics_path, "w", encoding="utf-8") as f:
-        json.dump(history, f, ensure_ascii=False, indent=2)
+        json.dump(metrics_obj, f, ensure_ascii=False, indent=2)
+
     print(f"Saved metrics to: {metrics_path}")
 
     # ---- Save best checkpoint ----
@@ -317,50 +475,68 @@ def train_and_log(
         "y_std": y_scaler.std_,
         "columns": ["u10", "v10"],
     }
-    ckpt_path = os.path.join(out_dir, f"best_model_{readable_time}.pt")
+    if paths.run_mode == "crop_batch":
+        ckpt_path = os.path.join(out_dir, f"best_model{paths.tag}.pt")
+    else:
+        ckpt_path = os.path.join(out_dir, f"best_model_{readable_time}.pt")
     torch.save(ckpt, ckpt_path)
     print(f"Saved best model to: {ckpt_path}")
 
 
 # -----------------------------
-# 7) CLI
+# 7) 模型训练入口 (暴露给外部批处理调用)
 # -----------------------------
-def parse_args():
-    p = argparse.ArgumentParser(description="Point ERA5 u10/v10 -> SWH LSTM trainer with per-epoch metrics JSON.")
-    # p.add_argument("--train_csv", type=str, required=True, help="Path to train CSV (time,u10,v10,swh).")
-    # p.add_argument("--test_csv", type=str, required=True, help="Path to test CSV (time,u10,v10,swh).")
-    p.add_argument("--out_dir", type=str, default=r"data/outputs_lstm_point", help="Output directory.")
-    p.add_argument("--seq_len", type=int, default=24)
-    p.add_argument("--batch_size", type=int, default=64)
-    p.add_argument("--epochs", type=int, default=10)
-    p.add_argument("--lr", type=float, default=1e-3)
-    p.add_argument("--hidden_size", type=int, default=64)
-    p.add_argument("--num_layers", type=int, default=2)
-    p.add_argument("--dropout", type=float, default=0.1)
-    p.add_argument("--grad_clip", type=float, default=1.0)
-    p.add_argument("--seed", type=int, default=42)
-    return p.parse_args()
+def run_train(cfg: Optional[TrainConfig] = None, paths: Optional[TrainPaths] = None):
+    """
+    核心训练入口（供外部脚本批处理调用）
+    - cfg=None/paths=None：使用脚本顶部变量区默认值
+    - 外部传入 cfg/paths：覆盖参数用于批处理
+    """
+    if cfg is None:
+        cfg = TrainConfig.from_globals(globals())
+    if paths is None:
+        paths = TrainPaths.from_globals(globals())
+
+    # 复用你原来的函数，不动主体逻辑
+    train_and_log(paths.train_csv, paths.test_csv, paths.out_dir, cfg, paths)
+# def parse_args():
+#     p = argparse.ArgumentParser(description="Point ERA5 u10/v10 -> SWH LSTM trainer with per-epoch metrics JSON.")
+#     # p.add_argument("--train_csv", type=str, required=True, help="Path to train CSV (time,u10,v10,swh).")
+#     # p.add_argument("--test_csv", type=str, required=True, help="Path to test CSV (time,u10,v10,swh).")
+#     p.add_argument("--out_dir", type=str, default=r"data/outputs_lstm_point", help="Output directory.")
+#     p.add_argument("--seq_len", type=int, default=24)
+#     p.add_argument("--batch_size", type=int, default=64)
+#     p.add_argument("--epochs", type=int, default=10)
+#     p.add_argument("--lr", type=float, default=1e-3)
+#     p.add_argument("--hidden_size", type=int, default=64)
+#     p.add_argument("--num_layers", type=int, default=2)
+#     p.add_argument("--dropout", type=float, default=0.1)
+#     p.add_argument("--grad_clip", type=float, default=1.0)
+#     p.add_argument("--seed", type=int, default=42)
+#     return p.parse_args()
 
 
 def main():
     print(torch.cuda.is_available())
 
-    args = parse_args()
-    cfg = TrainConfig(
-        seq_len=args.seq_len,
-        batch_size=args.batch_size,
-        epochs=args.epochs,
-        lr=args.lr,
-        hidden_size=args.hidden_size,
-        num_layers=args.num_layers,
-        dropout=args.dropout,
-        grad_clip=args.grad_clip,
-        seed=args.seed,
-    )
-    train_csv = "data/point_timeseries_24All.csv"
-    test_csv = "data/point_timeseries_25Feb.csv"
-    # train_and_log(args.train_csv, args.test_csv, args.out_dir, cfg)
-    train_and_log(train_csv, test_csv, args.out_dir, cfg)
+    run_train()
+
+    # args = parse_args()
+    # cfg = TrainConfig(
+    #     seq_len=args.seq_len,
+    #     batch_size=args.batch_size,
+    #     epochs=args.epochs,
+    #     lr=args.lr,
+    #     hidden_size=args.hidden_size,
+    #     num_layers=args.num_layers,
+    #     dropout=args.dropout,
+    #     grad_clip=args.grad_clip,
+    #     seed=args.seed,
+    # )
+    # train_csv = "data/point_timeseries_24All.csv"
+    # test_csv = "data/point_timeseries_25Feb.csv"
+    # # train_and_log(args.train_csv, args.test_csv, args.out_dir, cfg)
+    # train_and_log(train_csv, test_csv, args.out_dir, cfg)
 
 
 if __name__ == "__main__":

@@ -1,4 +1,3 @@
-# grib_point_to_csv.py
 from __future__ import annotations
 
 import xarray as xr
@@ -6,7 +5,7 @@ import pandas as pd
 
 
 # =========================
-# 用户可改参数
+# 参数统一管理
 # =========================
 data_24All = "data/data95_24All.grib"
 data_25Feb = "data/data95_25Feb.grib"
@@ -16,7 +15,7 @@ out_csv = "data/point_timeseries_24All.csv"
 TARGET_LAT = 32.0
 TARGET_LON = 125.0
 
-# 你给定的 shortName
+# shortName
 SWH_SHORTNAME = "swh"
 U_SHORTNAME = "10u"
 V_SHORTNAME = "10v"
@@ -29,7 +28,7 @@ def open_var_dataset(path: str, short_name: str) -> xr.Dataset:
     return xr.open_dataset(
         path,
         engine="cfgrib",
-        backend_kwargs={"indexpath": ""},  # 不生成索引文件
+        backend_kwargs={"indexpath": ""},  # 不生成索引文件，避免不同坐标参考的缓存导致潜在问题
         filter_by_keys={"shortName": short_name},
     )
 
@@ -69,7 +68,7 @@ def extract_point_series(ds: xr.Dataset, var_name: str, lat: float, lon: float) 
 
     tname = pick_time_coord(ds)
 
-    # 这里按“精确匹配”取点（你要求取每个数据都包含的 32.0 / 125.0）
+    # 这里按“精确匹配”取点（ 32.0 / 125.0）
     da = ds[var_name].sel(latitude=lat, longitude=lon)
 
     # 如果还有 step/number 等维度，尽量 squeeze 掉
@@ -113,7 +112,7 @@ def main():
     # 4) 按 time 对齐合并（inner：只保留三者共有的时间戳）
     df = df_u.merge(df_v, on="time", how="inner").merge(df_swh, on="time", how="inner")
 
-    # 5) 统一列名：10u/10v -> u10/v10（可选，但对后续训练更舒服）
+    # 5) 统一列名：10u/10v -> u10/v10（可选）
     rename_cols = {}
     if u_var == "10u":
         rename_cols["10u"] = "u10"
