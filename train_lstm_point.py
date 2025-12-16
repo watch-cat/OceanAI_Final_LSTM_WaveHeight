@@ -24,14 +24,14 @@ RUN_MODE = "single"
 
 SEQ_LEN    = 24
 BATCH_SIZE = 64
-EPOCHS     = 10
+EPOCHS     = 200
 LR         = 1e-3
+# LR         = 5e-4
 
 HIDDEN_SIZE = 64
 NUM_LAYERS  = 2
 DROPOUT     = 0.1
 GRAD_CLIP   = 1.0
-# GRAD_CLIP   = 0
 SEED        = 42
 # =========================
 
@@ -39,7 +39,7 @@ SEED        = 42
 # -----------------------------
 # 0) Reproducibility
 # -----------------------------
-def set_seed(seed: int = 77):
+def set_seed(seed: int = 42):
     np.random.seed(seed)
     torch.manual_seed(seed)
     torch.cuda.manual_seed_all(seed)
@@ -327,7 +327,7 @@ def train_and_log(
         time_max=train_time_max,
     )
 
-    print(df_train.values)
+    # print(df_train.values)
 
     if len(df_train) < cfg.seq_len:
         raise ValueError(
@@ -382,6 +382,12 @@ def train_and_log(
 
     history: List[Dict] = []
     best_test_rmse = float("inf")
+    best_test_mae = float("inf")
+    best_test_r2 = -float("inf")
+
+    best_by_test_rmse = None
+    best_by_test_mae = None
+    best_by_test_r2 = None
     best_state = None
 
     for epoch in range(1, cfg.epochs + 1):
@@ -433,10 +439,44 @@ def train_and_log(
             f"test:  RMSE={m_test['RMSE']:.4f} MAE={m_test['MAE']:.4f} R2={m_test['R2']:.4f}"
         )
 
-        # track best by test RMSE
+        # # track best by test RMSE
+        # if m_test["RMSE"] < best_test_rmse:
+        #     best_test_rmse = m_test["RMSE"]
+        #     best_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+
+        # ---- 新最佳值记录体系 ----
+        def _pack_best(epoch_i: int):
+            # 记录“该epoch下”三指标的完整快照（train/test都带上，便于诊断）
+            return {
+                "epoch": int(epoch_i),
+                "train": {
+                    "RMSE": float(m_train["RMSE"]),
+                    "MAE": float(m_train["MAE"]),
+                    "R2": float(m_train["R2"]),
+                },
+                "test": {
+                    "RMSE": float(m_test["RMSE"]),
+                    "MAE": float(m_test["MAE"]),
+                    "R2": float(m_test["R2"]),
+                },
+            }
+
+        # ---- 1) best by TEST RMSE (also used to save best model) ----
         if m_test["RMSE"] < best_test_rmse:
             best_test_rmse = m_test["RMSE"]
             best_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+            best_by_test_rmse = _pack_best(epoch)
+
+        # ---- 2) best by TEST MAE (record only) ----
+        if m_test["MAE"] < best_test_mae:
+            best_test_mae = m_test["MAE"]
+            best_by_test_mae = _pack_best(epoch)
+
+        # ---- 3) best by TEST R2 (record only; larger is better) ----
+        # 这里加一下健壮性：避免 R2 不是有限数（NaN/inf）时污染 best
+        if np.isfinite(m_test["R2"]) and m_test["R2"] > best_test_r2:
+            best_test_r2 = m_test["R2"]
+            best_by_test_r2 = _pack_best(epoch)
 
     # ---- 生成时间字符串 ----
     readable_time = time.strftime("%Y%m%d_%H%M%S", time.localtime())
@@ -446,10 +486,19 @@ def train_and_log(
         metrics_path = os.path.join(out_dir, f"metrics{paths.tag}.json")
     else:
         metrics_path = os.path.join(out_dir, f"metrics_{readable_time}.json")
-    # with open(metrics_path, "w", encoding="utf-8") as f:
-    #     json.dump(history, f, ensure_ascii=False, indent=2)
+
+    if best_by_test_rmse is None:
+        best_by_test_rmse = {"error": "no valid RMSE tracked"}
+    if best_by_test_mae is None:
+        best_by_test_mae = {"error": "no valid MAE tracked"}
+    if best_by_test_r2 is None:
+        best_by_test_r2 = {"error": "no valid R2 tracked"}
+
     metrics_obj = {
         "meta": meta,
+        "best_by_test_rmse": best_by_test_rmse,
+        "best_by_test_mae": best_by_test_mae,
+        "best_by_test_r2": best_by_test_r2,
         "history": history,
     }
 
@@ -499,44 +548,12 @@ def run_train(cfg: Optional[TrainConfig] = None, paths: Optional[TrainPaths] = N
 
     # 复用你原来的函数，不动主体逻辑
     train_and_log(paths.train_csv, paths.test_csv, paths.out_dir, cfg, paths)
-# def parse_args():
-#     p = argparse.ArgumentParser(description="Point ERA5 u10/v10 -> SWH LSTM trainer with per-epoch metrics JSON.")
-#     # p.add_argument("--train_csv", type=str, required=True, help="Path to train CSV (time,u10,v10,swh).")
-#     # p.add_argument("--test_csv", type=str, required=True, help="Path to test CSV (time,u10,v10,swh).")
-#     p.add_argument("--out_dir", type=str, default=r"data/outputs_lstm_point", help="Output directory.")
-#     p.add_argument("--seq_len", type=int, default=24)
-#     p.add_argument("--batch_size", type=int, default=64)
-#     p.add_argument("--epochs", type=int, default=10)
-#     p.add_argument("--lr", type=float, default=1e-3)
-#     p.add_argument("--hidden_size", type=int, default=64)
-#     p.add_argument("--num_layers", type=int, default=2)
-#     p.add_argument("--dropout", type=float, default=0.1)
-#     p.add_argument("--grad_clip", type=float, default=1.0)
-#     p.add_argument("--seed", type=int, default=42)
-#     return p.parse_args()
 
 
 def main():
-    print(torch.cuda.is_available())
+    # print(torch.cuda.is_available())
 
     run_train()
-
-    # args = parse_args()
-    # cfg = TrainConfig(
-    #     seq_len=args.seq_len,
-    #     batch_size=args.batch_size,
-    #     epochs=args.epochs,
-    #     lr=args.lr,
-    #     hidden_size=args.hidden_size,
-    #     num_layers=args.num_layers,
-    #     dropout=args.dropout,
-    #     grad_clip=args.grad_clip,
-    #     seed=args.seed,
-    # )
-    # train_csv = "data/point_timeseries_24All.csv"
-    # test_csv = "data/point_timeseries_25Feb.csv"
-    # # train_and_log(args.train_csv, args.test_csv, args.out_dir, cfg)
-    # train_and_log(train_csv, test_csv, args.out_dir, cfg)
 
 
 if __name__ == "__main__":
