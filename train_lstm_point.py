@@ -30,7 +30,8 @@ LR         = 5e-4
 
 HIDDEN_SIZE = 64
 NUM_LAYERS  = 2
-DROPOUT     = 0.1
+# DROPOUT     = 0.1
+DROPOUT     = 0
 GRAD_CLIP   = 1.0
 SEED        = 42
 # =========================
@@ -369,7 +370,9 @@ def train_and_log(
     test_loader  = DataLoader(PointSeqDataset(X_test_n,  y_test_n),  batch_size=cfg.batch_size * 4, shuffle=False)
 
     # ---- 模型调用 ----
-    device = "cuda" if torch.cuda.is_available() else "cpu"
+    # device = "cuda" if torch.cuda.is_available() else "cpu"
+    # device = "mps" if torch.backends.mps.is_available() else "cpu"
+    device = "cpu"
     model = LSTMRegressor(
         input_size=X_train_n.shape[-1],
         hidden_size=cfg.hidden_size,
