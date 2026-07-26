@@ -1,0 +1,53 @@
+{
+  "experiment_name": "lstm_baseline_current_time",
+  "data": {
+    "train_csv": "data/point_timeseries_24All.csv",
+    "test_csv": "data/point_timeseries_25Feb.csv",
+    "val_csv": null,
+    "features": [
+      "u10",
+      "v10"
+    ],
+    "target": "swh",
+    "time_column": "time",
+    "seq_len": 24,
+    "forecast_horizon": 0,
+    "batch_size": 64,
+    "eval_batch_size": 256,
+    "shuffle_train": false,
+    "train_months": null,
+    "crop_anchor": "end",
+    "train_time_min": null,
+    "train_time_max": null,
+    "validation_ratio": 0.15,
+    "expected_frequency": "1h",
+    "scaler_fit_scope": "window"
+  },
+  "model": {
+    "name": "lstm",
+    "params": {
+      "hidden_size": 64,
+      "num_layers": 2,
+      "dropout": 0.1
+    }
+  },
+  "optimizer": {
+    "name": "adam",
+    "lr": 0.0005,
+    "weight_decay": 0.0
+  },
+  "trainer": {
+    "epochs": 70,
+    "grad_clip": 1.0,
+    "seed": 42,
+    "device": "cpu",
+    "selection_split": "val",
+    "log_every": 1
+  },
+  "artifacts": {
+    "root_dir": "data/outputs_modular",
+    "run_name": null,
+    "timestamped": true,
+    "allow_existing": false
+  }
+}

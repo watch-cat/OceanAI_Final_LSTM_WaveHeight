@@ -4,6 +4,7 @@ import json
 import tempfile
 import unittest
 from copy import deepcopy
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -14,6 +15,7 @@ from torch.utils.data import DataLoader
 
 import train_lstm_point as legacy
 from wave_height.config import (
+    ArtifactConfig,
     DataConfig,
     ExperimentConfig,
     ModelConfig,
@@ -71,7 +73,8 @@ class WindowAndDataConsistencyTests(unittest.TestCase):
 
     def test_real_data_module_matches_legacy_arrays(self) -> None:
         config = load_experiment_config(ROOT / "configs/lstm_baseline.json")
-        data_module = WaveHeightDataModule(config.data)
+        legacy_data_config = replace(config.data, validation_ratio=0.0)
+        data_module = WaveHeightDataModule(legacy_data_config)
         data_module.setup()
 
         train_frame = legacy.read_point_csv(str(ROOT / config.data.train_csv))
@@ -123,6 +126,40 @@ class WindowAndDataConsistencyTests(unittest.TestCase):
             train_split.y_normalized,
             legacy_y_scaler.transform(legacy_train_y),
         )
+
+    def test_chronological_train_validation_test_split(self) -> None:
+        config = load_experiment_config(ROOT / "configs/lstm_baseline.json")
+        data_module = WaveHeightDataModule(config.data)
+        data_module.setup()
+        assert data_module.train is not None
+        assert data_module.val is not None
+        assert data_module.test is not None
+
+        train = data_module.train
+        val = data_module.val
+        test = data_module.test
+        self.assertEqual(len(train.frame) + len(val.frame), 8784)
+        self.assertLess(
+            train.frame[config.data.time_column].max(),
+            val.frame[config.data.time_column].min(),
+        )
+        self.assertLess(
+            val.frame[config.data.time_column].max(),
+            test.frame[config.data.time_column].min(),
+        )
+        np.testing.assert_array_equal(
+            val.windows_raw.x[0, 0],
+            val.frame[list(config.data.features)].iloc[0].to_numpy(
+                dtype=np.float32
+            ),
+        )
+
+        expected_mean = train.windows_raw.x.reshape(
+            -1,
+            train.windows_raw.x.shape[-1],
+        ).mean(axis=0, keepdims=True)
+        np.testing.assert_array_equal(data_module.x_scaler.mean_, expected_mean)
+        self.assertEqual(set(data_module.split_summary()), {"train", "val", "test"})
 
 
 class ModelAndEngineConsistencyTests(unittest.TestCase):
@@ -262,7 +299,6 @@ class ModelAndEngineConsistencyTests(unittest.TestCase):
                 seed=42,
                 device="cpu",
                 selection_split="test",
-                output_dir="unused",
                 log_every=0,
             ),
             OptimizerConfig(name="adam", lr=1e-3),
@@ -304,7 +340,8 @@ class ModelAndEngineConsistencyTests(unittest.TestCase):
 
     def test_real_data_one_epoch_training_matches_legacy(self) -> None:
         config = load_experiment_config(ROOT / "configs/lstm_baseline.json")
-        data_module = WaveHeightDataModule(config.data)
+        legacy_data_config = replace(config.data, validation_ratio=0.0)
+        data_module = WaveHeightDataModule(legacy_data_config)
         data_module.setup()
         train_loader = data_module.train_dataloader()
         test_loader = data_module.test_dataloader()
@@ -347,7 +384,6 @@ class ModelAndEngineConsistencyTests(unittest.TestCase):
                 seed=config.trainer.seed,
                 device="cpu",
                 selection_split="test",
-                output_dir="unused",
                 log_every=0,
             ),
             config.optimizer,
@@ -437,6 +473,7 @@ class PipelineSmokeTests(unittest.TestCase):
                     seq_len=4,
                     batch_size=8,
                     eval_batch_size=16,
+                    validation_ratio=0.25,
                 ),
                 model=ModelConfig(
                     name="lstm",
@@ -452,21 +489,39 @@ class PipelineSmokeTests(unittest.TestCase):
                     grad_clip=1.0,
                     seed=42,
                     device="cpu",
-                    selection_split="test",
-                    output_dir=str(root / "output"),
+                    selection_split="val",
                     log_every=0,
+                ),
+                artifacts=ArtifactConfig(
+                    root_dir=str(root),
+                    run_name="output",
+                    timestamped=False,
                 ),
             )
             artifacts = run_training(config)
 
             self.assertTrue(artifacts.best_checkpoint.exists())
             self.assertTrue(artifacts.last_checkpoint.exists())
+            self.assertTrue(artifacts.config_json.exists())
             self.assertTrue(artifacts.metrics_json.exists())
+            self.assertTrue(artifacts.history_csv.exists())
             self.assertTrue(artifacts.predictions_json.exists())
+            self.assertTrue(artifacts.predictions_csv.exists())
+            self.assertTrue(artifacts.manifest_json.exists())
             loaded = load_checkpoint(artifacts.best_checkpoint)
             self.assertFalse(loaded.legacy)
+            self.assertEqual(loaded.raw["format_version"], 2)
+            self.assertEqual(loaded.raw["checkpoint_kind"], "best")
+            self.assertIn("state", loaded.raw["optimizer"])
+            self.assertEqual(
+                set(loaded.raw["data"]["splits"]),
+                {"train", "val", "test"},
+            )
             self.assertEqual(loaded.model_config["name"], "lstm")
             self.assertEqual(loaded.data_config["forecast_horizon"], 0)
+            history = pd.read_csv(artifacts.history_csv)
+            self.assertIn("val_RMSE", history.columns)
+            self.assertNotIn("test_RMSE", history.columns)
             predictions = json.loads(
                 artifacts.predictions_json.read_text(encoding="utf-8")
             )
@@ -476,6 +531,8 @@ class PipelineSmokeTests(unittest.TestCase):
                 predictions["data"][0]["time"],
                 "2025-01-01 03:00:00",
             )
+            with self.assertRaises(FileExistsError):
+                run_training(config)
 
 
 if __name__ == "__main__":

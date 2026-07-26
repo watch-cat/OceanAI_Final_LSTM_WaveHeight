@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import math
 
 import numpy as np
 import pandas as pd
@@ -71,6 +72,31 @@ class WaveHeightDataModule:
             forecast_horizon=self.config.forecast_horizon,
         )
 
+    def _split_train_validation(
+        self,
+        frame: pd.DataFrame,
+    ) -> tuple[pd.DataFrame, pd.DataFrame | None]:
+        if self.config.val_csv is not None:
+            return frame, self._read(self.config.val_csv)
+        if self.config.validation_ratio == 0:
+            return frame, None
+
+        minimum_rows = self.config.seq_len + self.config.forecast_horizon
+        validation_rows = max(
+            minimum_rows,
+            math.ceil(len(frame) * self.config.validation_ratio),
+        )
+        split_index = len(frame) - validation_rows
+        if split_index < minimum_rows:
+            raise ValueError(
+                f"Cannot create chronological train/validation splits from "
+                f"{len(frame)} rows: each split needs at least {minimum_rows} rows."
+            )
+
+        train_frame = frame.iloc[:split_index].copy().reset_index(drop=True)
+        validation_frame = frame.iloc[split_index:].copy().reset_index(drop=True)
+        return train_frame, validation_frame
+
     def _fit_scalers(
         self,
         train_frame: pd.DataFrame,
@@ -105,7 +131,7 @@ class WaveHeightDataModule:
         )
 
     def setup(self) -> None:
-        train_frame = crop_frame_by_time(
+        candidate_train_frame = crop_frame_by_time(
             self._read(self.config.train_csv),
             time_column=self.config.time_column,
             months=self.config.train_months,
@@ -113,16 +139,34 @@ class WaveHeightDataModule:
             time_min=self.config.train_time_min,
             time_max=self.config.train_time_max,
         )
+        train_frame, val_frame = self._split_train_validation(candidate_train_frame)
         train_windows = self._make_raw_windows(train_frame)
         self._fit_scalers(train_frame, train_windows)
         self.train = self._transform_split("train", train_frame, train_windows)
 
-        if self.config.val_csv is not None:
-            val_frame = self._read(self.config.val_csv)
+        if val_frame is not None:
             self.val = self._transform_split("val", val_frame)
 
         test_frame = self._read(self.config.test_csv)
         self.test = self._transform_split("test", test_frame)
+
+    def split_summary(self) -> dict[str, dict[str, object]]:
+        summary: dict[str, dict[str, object]] = {}
+        for name, split in (
+            ("train", self.train),
+            ("val", self.val),
+            ("test", self.test),
+        ):
+            if split is None:
+                continue
+            times = split.frame[self.config.time_column]
+            summary[name] = {
+                "raw_rows": len(split.frame),
+                "windows": len(split.dataset),
+                "time_min": str(times.min()),
+                "time_max": str(times.max()),
+            }
+        return summary
 
     @staticmethod
     def _require(split: DataSplit | None, name: str) -> DataSplit:

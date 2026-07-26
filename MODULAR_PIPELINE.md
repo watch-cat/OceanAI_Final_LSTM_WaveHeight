@@ -31,13 +31,50 @@ Optional overrides:
 ```bash
 python3 run_pipeline.py train \
   --config configs/lstm_baseline.json \
-  --output-dir data/outputs_modular/my_run \
+  --output-root data/outputs_modular \
+  --run-name my_run \
   --device cpu
 ```
 
-The default configuration intentionally uses the existing test set as the
-selection split to reproduce the legacy behavior. A chronological validation
-split should replace this in the next refactoring stage.
+The default configuration performs a chronological split before creating
+windows:
+
+```text
+first 85% of the 2024 CSV -> train
+last 15% of the 2024 CSV  -> validation
+2025-02 CSV               -> test
+```
+
+Scalers are fitted on the train split only. Each epoch evaluates train and
+validation, the best checkpoint is selected by validation RMSE, and the test
+set is evaluated only after model selection.
+
+Set both `data.validation_ratio` to `0` and
+`trainer.selection_split` to `"test"` only when reproducing the legacy
+test-as-validation behavior.
+
+## Experiment artifacts
+
+By default each execution creates a timestamped directory:
+
+```text
+data/outputs_modular/
+└── lstm_baseline_current_time_YYYYMMDD_HHMMSS/
+    ├── config.json
+    ├── manifest.json
+    ├── metrics.json
+    ├── history.csv
+    ├── predictions.json
+    ├── predictions.csv
+    └── checkpoints/
+        ├── best.pt
+        └── last.pt
+```
+
+Checkpoint format version 2 stores the model and optimizer states, model/data
+configuration, scaler states, split time ranges, best validation epoch, final
+test metrics and training history. The loader remains compatible with format
+version 1 and the original project checkpoints.
 
 ## Predict
 
@@ -66,6 +103,8 @@ implementation for:
 - LSTM forward output;
 - optimizer/training-loop updates and metrics;
 - predictions from the existing legacy checkpoint;
+- chronological train/validation/test isolation;
+- versioned checkpoint contents and standardized artifact layout;
 - an end-to-end modular training and checkpoint smoke test.
 
 ## Adding a model

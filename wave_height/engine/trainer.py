@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 from dataclasses import dataclass
+from typing import Any
 
 import torch
 import torch.nn as nn
@@ -19,7 +20,21 @@ class TrainingResult:
     best_epoch: int
     best_selection_metrics: dict[str, float]
     best_model_state: dict[str, torch.Tensor]
+    best_optimizer_state: dict[str, Any]
     last_model_state: dict[str, torch.Tensor]
+    last_optimizer_state: dict[str, Any]
+
+
+def _clone_to_cpu(value: Any) -> Any:
+    if isinstance(value, torch.Tensor):
+        return value.detach().cpu().clone()
+    if isinstance(value, dict):
+        return {key: _clone_to_cpu(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_clone_to_cpu(item) for item in value]
+    if isinstance(value, tuple):
+        return tuple(_clone_to_cpu(item) for item in value)
+    return deepcopy(value)
 
 
 def build_optimizer(
@@ -74,6 +89,7 @@ class Trainer:
         best_epoch = 0
         best_metrics: dict[str, float] = {}
         best_state: dict[str, torch.Tensor] | None = None
+        best_optimizer_state: dict[str, Any] | None = None
 
         for epoch in range(1, self.config.epochs + 1):
             model.train()
@@ -127,6 +143,7 @@ class Trainer:
                     key: value.detach().cpu().clone()
                     for key, value in model.state_dict().items()
                 }
+                best_optimizer_state = _clone_to_cpu(optimizer.state_dict())
 
             if self.config.log_every and epoch % self.config.log_every == 0:
                 train_metrics = train_result.metrics
@@ -141,18 +158,21 @@ class Trainer:
                     f"R2={selection_metrics['R2']:.4f}"
                 )
 
-        if best_state is None:
+        if best_state is None or best_optimizer_state is None:
             raise RuntimeError("Training completed without a valid best model.")
 
         last_state = {
             key: value.detach().cpu().clone()
             for key, value in model.state_dict().items()
         }
+        last_optimizer_state = _clone_to_cpu(optimizer.state_dict())
         model.load_state_dict(deepcopy(best_state))
         return TrainingResult(
             history=history,
             best_epoch=best_epoch,
             best_selection_metrics=best_metrics,
             best_model_state=best_state,
+            best_optimizer_state=best_optimizer_state,
             last_model_state=last_state,
+            last_optimizer_state=last_optimizer_state,
         )

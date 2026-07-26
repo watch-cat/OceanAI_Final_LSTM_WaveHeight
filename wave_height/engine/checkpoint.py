@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -31,8 +32,14 @@ def save_checkpoint(
     input_size: int,
     x_scaler: ArrayStandardScaler,
     y_scaler: ArrayStandardScaler,
+    checkpoint_kind: str,
     epoch: int,
+    best_epoch: int,
     best_metrics: dict[str, float],
+    final_test_metrics: dict[str, float],
+    optimizer_state: dict[str, Any],
+    split_summary: dict[str, dict[str, object]],
+    history: list[dict[str, object]],
     model_state: dict[str, torch.Tensor] | None = None,
 ) -> None:
     checkpoint_path = Path(path)
@@ -40,12 +47,23 @@ def save_checkpoint(
     model_params = dict(config.model.params)
     model_params["input_size"] = input_size
     checkpoint = {
-        "format_version": 1,
+        "format_version": 2,
+        "created_at": datetime.now(timezone.utc).isoformat(),
+        "checkpoint_kind": checkpoint_kind,
         "model": {
             "name": config.model.name,
             "params": model_params,
             "state": model_state or model.state_dict(),
         },
+        "optimizer": {
+            "name": config.optimizer.name,
+            "params": {
+                "lr": config.optimizer.lr,
+                "weight_decay": config.optimizer.weight_decay,
+            },
+            "state": optimizer_state,
+        },
+        "scheduler": None,
         "data": {
             "features": list(config.data.features),
             "target": config.data.target,
@@ -54,6 +72,7 @@ def save_checkpoint(
             "forecast_horizon": config.data.forecast_horizon,
             "expected_frequency": config.data.expected_frequency,
             "scaler_fit_scope": config.data.scaler_fit_scope,
+            "splits": split_summary,
         },
         "scalers": {
             "x": x_scaler.state_dict(),
@@ -61,7 +80,10 @@ def save_checkpoint(
         },
         "training": {
             "epoch": epoch,
+            "best_epoch": best_epoch,
             "best_metrics": best_metrics,
+            "final_test_metrics": final_test_metrics,
+            "history": history,
             "experiment_config": config.to_dict(),
         },
     }
@@ -131,7 +153,7 @@ def load_checkpoint(
     map_location: str | torch.device = "cpu",
 ) -> LoadedCheckpoint:
     raw = torch.load(path, map_location=map_location, weights_only=False)
-    if raw.get("format_version") == 1 and "model" in raw:
+    if raw.get("format_version") in {1, 2} and "model" in raw:
         return _load_modular_checkpoint(raw)
     if "model_state" in raw:
         return _load_legacy_checkpoint(raw)

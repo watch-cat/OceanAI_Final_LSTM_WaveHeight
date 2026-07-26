@@ -1,6 +1,7 @@
 """Modular significant-wave-height forecasting pipeline."""
 
 from .config import (
+    ArtifactConfig,
     DataConfig,
     ExperimentConfig,
     ModelConfig,
@@ -10,6 +11,7 @@ from .config import (
 )
 
 __all__ = [
+    "ArtifactConfig",
     "DataConfig",
     "ExperimentConfig",
     "ModelConfig",
